@@ -1,0 +1,1 @@
+"""Akilli teknik destek prototipi."""

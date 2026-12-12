@@ -1,0 +1,12 @@
+[
+  {"title":"Bilgisayar açılmıyor","description":"Dizüstü bilgisayar güç tuşuna basınca açılmıyor, sarj adaptörü bağlı.","category":"Donanim","priority":"Kritik","impact":"Yuksek","urgency":"Yuksek","team":"Donanim Destek Ekibi","requires_approval":true},
+  {"title":"Ekran siyah","description":"Monitor sinyal almıyor ve masaüstü bilgisayardan ekranı görmüyorum.","category":"Donanim","priority":"Orta","impact":"Orta","urgency":"Orta","team":"Donanim Destek Ekibi","requires_approval":false},
+  {"title":"WiFi yok","description":"Internet ve wifi baglantisi devamli kopuyor, VPN de acilmiyor.","category":"Ag","priority":"Yuksek","impact":"Yuksek","urgency":"Orta","team":"Ag ve Altyapi Ekibi","requires_approval":false},
+  {"title":"Kablolu ağ sorunu","description":"Bilgisayara IP adresi verilmiyor ve network kablosu baglantisi calismiyor.","category":"Ag","priority":"Yuksek","impact":"Orta","urgency":"Yuksek","team":"Ag ve Altyapi Ekibi","requires_approval":false},
+  {"title":"Yazıcı çıktı vermiyor","description":"Yazici kuyrugu donuyor, kagit sıkıştı ve toner kontrol edildi.","category":"Yazdirma","priority":"Orta","impact":"Orta","urgency":"Orta","team":"Cihaz ve Yazici Destegi","requires_approval":false},
+  {"title":"Varsayılan yazıcı yanlış","description":"Print işlemi bir başka yazıcıya gidiyor, varsayilan yazici secimi yanlis.","category":"Yazdirma","priority":"Dusuk","impact":"Dusuk","urgency":"Dusuk","team":"Cihaz ve Yazici Destegi","requires_approval":false},
+  {"title":"Şifrem kilitlendi","description":"Hesaba giremiyorum, parola hatirlatma kilit hatasi veriyor.","category":"Erisim","priority":"Yuksek","impact":"Orta","urgency":"Yuksek","team":"Kimlik ve Yetkilendirme Ekibi","requires_approval":true},
+  {"title":"Yetki talebi","description":"Kurumsal klasöre erişim yetkisi gerekiyor.","category":"Erisim","priority":"Orta","impact":"Orta","urgency":"Orta","team":"Kimlik ve Yetkilendirme Ekibi","requires_approval":true},
+  {"title":"Excel açılmıyor","description":"Kurumsal Excel uygulamasinda dosya açılırken hata kodu ve crash oluyor.","category":"Yazilim","priority":"Yuksek","impact":"Yuksek","urgency":"Orta","team":"Kurumsal Yazilim Ekibi","requires_approval":false},
+  {"title":"Uygulama hata veriyor","description":"Kurumsal yazilim açiliyor fakat kaydetme sırasında bir hata veriyor.","category":"Yazilim","priority":"Orta","impact":"Orta","urgency":"Orta","team":"Kurumsal Yazilim Ekibi","requires_approval":false}
+]

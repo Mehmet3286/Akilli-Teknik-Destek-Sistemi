@@ -1,0 +1,37 @@
+[
+  {
+    "id": "KB-001",
+    "title": "Bilgisayar Acilmama Sorunu",
+    "category": "Donanim",
+    "content": "Bilgisayar acilmiyorsa once guc kablosunu, prizini ve monitor baglantisini kontrol edin. Dizustu bilgisayarlar icin sarj adaptoru ve sarj isigi kontrol edilmelidir. Yetkili personel onayi olmadan BIOS veya donanim parca degisikligi yapilmamalidir.",
+    "source": "data/knowledge_documents.json"
+  },
+  {
+    "id": "KB-002",
+    "title": "Ag Baglantisi ve WLAN Arizasi",
+    "category": "Ag",
+    "content": "Kablosuz veya kablolu ag sorunu icin once baglanti durumunu, IP adresini ve VPN durumunu kontrol edin. Internet anahtari veya modem sifresiz yeniden baslatilabilir, ancak switch ve router yeniden baslatma islemi insan onayi gerektirir.",
+    "source": "data/knowledge_documents.json"
+  },
+  {
+    "id": "KB-003",
+    "title": "Yazici Cikti Sorunu",
+    "category": "Yazdirma",
+    "content": "Yazici cevrimdisi, kagit sizma veya toner sorunu icin yazici kuyrugunu kontrol edin. Surucu yenilenmeden once varsayilan yazicinin dogru secildigini dogrulayin. Fiziksel toner degisimi yetkili personel tarafindan yapilir.",
+    "source": "data/knowledge_documents.json"
+  },
+  {
+    "id": "KB-004",
+    "title": "Hesap Kilidi Acma",
+    "category": "Erisim",
+    "content": "Kullanici hesap kilidi veya sifre sifirlama taleplerinde kimlik dogrulama yapilmalidir. Hesap kilidi acma veya yetki verme kritik islemdir ve destek ekibi tarafindan bagimsiz insan onayina baglanmalidir.",
+    "source": "data/knowledge_documents.json"
+  },
+  {
+    "id": "KB-005",
+    "title": "Kurumsal Yazilim Hata Cozumu",
+    "category": "Yazilim",
+    "content": "Kurumsal yazilimda hata varsa once uygulama surumunu, hata kodunu ve ekran goruntusunu kontrol edin. Uygulama onbellegi temizlenebilir ancak veri silme, veritabani degisikligi ve toplu kurulum onay gerektirir.",
+    "source": "data/knowledge_documents.json"
+  }
+]

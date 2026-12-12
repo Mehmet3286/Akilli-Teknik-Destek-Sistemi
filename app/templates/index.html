@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Akıllı Teknik Destek Sistemi</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <h1>Akıllı Teknik Destek</h1>
+      <p>Arıza Yönetimi ve Kaynaklı Karar Desteği</p>
+    </div>
+    <div class="topbar-actions">
+      <span id="current-user" class="status-dot" hidden></span>
+      <button id="logout-button" class="secondary" hidden>Oturumu kapat</button>
+    </div>
+  </header>
+
+  <main id="auth-view" class="auth-layout">
+    <section id="setup-panel" class="card auth-card" hidden>
+      <h2>İlk yönetici hesabını oluştur</h2>
+      <p>Kurulum yalnızca ilk hesap oluşturulana kadar açıktır.</p>
+      <form id="setup-form" class="form-grid">
+        <label>Kullanıcı adı<input name="username" minlength="3" maxlength="64" required></label>
+        <label>Ad soyad<input name="full_name" minlength="1" maxlength="100" required></label>
+        <label>Parola<input name="password" type="password" minlength="10" maxlength="256" required></label>
+        <button class="primary" type="submit">Yönetici oluştur</button>
+      </form>
+    </section>
+    <section id="login-panel" class="card auth-card" hidden>
+      <h2>Oturum aç</h2>
+      <form id="login-form" class="form-grid">
+        <label>Kullanıcı adı<input name="username" autocomplete="username" required></label>
+        <label>Parola<input name="password" type="password" autocomplete="current-password" required></label>
+        <button class="primary" type="submit">Giriş yap</button>
+      </form>
+      <p id="auth-error" class="error-message" role="alert"></p>
+    </section>
+  </main>
+
+  <main id="app-layout" class="layout" hidden>
+    <aside class="sidebar">
+      <button class="nav active" data-view="new">Yeni Kayıt</button>
+      <button class="nav" data-view="tickets">Destek Kayıtları</button>
+      <button class="nav" data-view="approvals" data-role="approver">Onay Kuyruğu</button>
+      <button class="nav" data-view="dashboard" data-role="technician">Genel Durum</button>
+      <button class="nav" data-view="evaluation" data-role="technician">Değerlendirme</button>
+      <button class="nav" data-view="users" data-role="admin">Kullanıcılar</button>
+    </aside>
+
+    <section class="content">
+      <div id="new-view" class="view active">
+        <h2>Teknik destek kaydı oluştur</h2>
+        <form id="ticket-form" class="card form-card">
+          <label>Kısa başlık
+            <input name="title" required minlength="3" placeholder="Örn. Bilgisayarda ağ sorunu">
+          </label>
+          <label>Sorun açıklaması
+            <textarea name="description" required minlength="10" rows="5" placeholder="Sorunun nasıl başladığını ve alınan hata mesajını yazın"></textarea>
+          </label>
+          <div class="grid-two">
+            <label>Etki
+              <select name="impact">
+                <option value="Dusuk">Düşük</option>
+                <option selected>Orta</option>
+                <option value="Yuksek">Yüksek</option>
+              </select>
+            </label>
+            <label>Aciliyet
+              <select name="urgency">
+                <option value="Dusuk">Düşük</option>
+                <option selected>Orta</option>
+                <option value="Yuksek">Yüksek</option>
+              </select>
+            </label>
+          </div>
+          <button type="submit" class="primary">Analiz Et ve Kaydı Oluştur</button>
+        </form>
+        <div id="result-panel"></div>
+      </div>
+
+      <div id="tickets-view" class="view">
+        <div class="view-header">
+          <h2>Destek kayıtları</h2>
+          <button id="refresh-tickets" class="secondary">Yenile</button>
+        </div>
+        <div id="ticket-list" class="ticket-list"></div>
+      </div>
+
+      <div id="approvals-view" class="view" data-role="approver">
+        <h2>İnsan onayı bekleyen kayıtlar</h2>
+        <div id="approval-list" class="ticket-list"></div>
+      </div>
+
+      <div id="dashboard-view" class="view" data-role="technician">
+        <h2>Performans özeti</h2>
+        <div id="stats" class="stats"></div>
+        <div id="category-stats" class="dialog-section"></div>
+      </div>
+
+      <div id="evaluation-view" class="view" data-role="technician">
+        <h2>Model ve iş akışı değerlendirmesi</h2>
+        <div class="dialog-section">
+          <label>Ortak karşılaştırma örnek sayısı
+            <input id="evaluation-sample-size" type="number" min="1" max="657" value="30">
+          </label>
+          <button id="run-evaluation" class="primary" type="button">LLM / RAG karşılaştırmasını çalıştır</button>
+          <p id="evaluation-status" class="small" role="status"></p>
+        </div>
+        <div id="evaluation-content"></div>
+      </div>
+
+      <div id="users-view" class="view" data-role="admin">
+        <h2>Kullanıcı ve ekip yönetimi</h2>
+        <form id="user-form" class="card form-card">
+          <label>Kullanıcı adı<input name="username" minlength="3" maxlength="64" required></label>
+          <label>Ad soyad<input name="full_name" maxlength="100" required></label>
+          <label>Geçici parola<input name="password" type="password" minlength="10" maxlength="256" required></label>
+          <label>Rol
+            <select name="role">
+              <option value="employee">Çalışan</option>
+              <option value="technician">Teknisyen</option>
+              <option value="approver">Onaylayıcı</option>
+            </select>
+          </label>
+          <label id="user-team-field">Ekip<select name="team_id" id="user-team"></select></label>
+          <button type="submit" class="primary">Kullanıcı ekle</button>
+        </form>
+        <div id="user-list" class="ticket-list"></div>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="detail-dialog">
+    <div class="dialog-head">
+      <h3 id="dialog-title">Kayıt detayı</h3>
+      <button id="close-dialog" type="button">X</button>
+    </div>
+    <div id="dialog-body"></div>
+  </dialog>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

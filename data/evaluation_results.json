@@ -1,0 +1,263 @@
+{
+  "status": "Ölçüldü",
+  "model": "qwen2.5:3b",
+  "seed": 42,
+  "sample_ids": [
+    "105",
+    "5287",
+    "1245",
+    "877",
+    "1063",
+    "1303",
+    "8008",
+    "705",
+    "761",
+    "7832",
+    "4585",
+    "1013",
+    "747",
+    "12286",
+    "7364",
+    "1018",
+    "1141",
+    "187",
+    "1425",
+    "587",
+    "685",
+    "7551",
+    "1378",
+    "1097",
+    "1202",
+    "8960",
+    "692",
+    "608",
+    "635",
+    "805"
+  ],
+  "sample_count": 30,
+  "baseline_comparison": {
+    "keyword_rules": {
+      "sample_count": 30,
+      "accuracy": 0.4333,
+      "macro_precision": 0.3556,
+      "macro_recall": 0.2887,
+      "macro_f1": 0.2781,
+      "per_label": {
+        "Ag": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0
+        },
+        "Diger": {
+          "precision": 0.4667,
+          "recall": 0.875,
+          "f1": 0.6087
+        },
+        "Donanim": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0
+        },
+        "Erisim": {
+          "precision": 0.6667,
+          "recall": 0.5714,
+          "f1": 0.6154
+        },
+        "Yazdirma": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0
+        },
+        "Yazilim": {
+          "precision": 1.0,
+          "recall": 0.2857,
+          "f1": 0.4444
+        }
+      },
+      "status": "Ölçüldü",
+      "task_success_rate": null
+    },
+    "tfidf_logistic_regression": {
+      "sample_count": 30,
+      "accuracy": 0.9,
+      "macro_precision": 0.9062,
+      "macro_recall": 0.8973,
+      "macro_f1": 0.8995,
+      "per_label": {
+        "Diger": {
+          "precision": 0.875,
+          "recall": 0.875,
+          "f1": 0.875
+        },
+        "Donanim": {
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "Erisim": {
+          "precision": 1.0,
+          "recall": 0.8571,
+          "f1": 0.9231
+        },
+        "Yazilim": {
+          "precision": 0.75,
+          "recall": 0.8571,
+          "f1": 0.8
+        }
+      },
+      "status": "Ölçüldü",
+      "task_success_rate": null
+    },
+    "llm_only": {
+      "sample_count": 30,
+      "accuracy": 0.2,
+      "macro_precision": 0.0536,
+      "macro_recall": 0.2143,
+      "macro_f1": 0.0857,
+      "per_label": {
+        "Diger": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0
+        },
+        "Donanim": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0
+        },
+        "Erisim": {
+          "precision": 0.2143,
+          "recall": 0.8571,
+          "f1": 0.3429
+        },
+        "Yazilim": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0
+        }
+      },
+      "status": "Ölçüldü",
+      "task_success_rate": 0.2
+    },
+    "classic_rag": {
+      "sample_count": 30,
+      "accuracy": 0.3,
+      "macro_precision": 0.3,
+      "macro_recall": 0.2536,
+      "macro_f1": 0.2499,
+      "per_label": {
+        "Ag": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0
+        },
+        "Diger": {
+          "precision": 0.5,
+          "recall": 0.125,
+          "f1": 0.2
+        },
+        "Donanim": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0
+        },
+        "Erisim": {
+          "precision": 0.5,
+          "recall": 0.7143,
+          "f1": 0.5882
+        },
+        "Yazilim": {
+          "precision": 0.5,
+          "recall": 0.4286,
+          "f1": 0.4615
+        }
+      },
+      "status": "Ölçüldü",
+      "task_success_rate": 0.0333
+    },
+    "agentic_rag": {
+      "sample_count": 30,
+      "accuracy": 0.8667,
+      "macro_precision": 0.7214,
+      "macro_recall": 0.6928,
+      "macro_f1": 0.7046,
+      "per_label": {
+        "Ag": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0
+        },
+        "Diger": {
+          "precision": 0.8571,
+          "recall": 0.75,
+          "f1": 0.8
+        },
+        "Donanim": {
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "Erisim": {
+          "precision": 1.0,
+          "recall": 0.8571,
+          "f1": 0.9231
+        },
+        "Yazilim": {
+          "precision": 0.75,
+          "recall": 0.8571,
+          "f1": 0.8
+        }
+      },
+      "status": "Ölçüldü",
+      "task_success_rate": 0.2
+    }
+  },
+  "rag": {
+    "status": "Ölçüldü",
+    "retrieval_hit_rate": 0.9091,
+    "citation_accuracy": 0.1304,
+    "critic_pass_rate": 0.0,
+    "abstention_accuracy": 0.9,
+    "pipelines": {
+      "llm_only": {
+        "retrieval_hit_rate": null,
+        "citation_accuracy": null,
+        "critic_pass_rate": null,
+        "abstention_accuracy": null,
+        "task_success_rate": 0.2,
+        "answerable_cases": 0,
+        "answers_evaluated": 0,
+        "critic_evaluated": 0,
+        "sample_count": 30
+      },
+      "classic_rag": {
+        "retrieval_hit_rate": 0.0,
+        "citation_accuracy": 0.0,
+        "critic_pass_rate": 0.0,
+        "abstention_accuracy": 0.4667,
+        "task_success_rate": 0.0333,
+        "answerable_cases": 22,
+        "answers_evaluated": 6,
+        "critic_evaluated": 6,
+        "sample_count": 30
+      },
+      "agentic_rag": {
+        "retrieval_hit_rate": 0.9091,
+        "citation_accuracy": 0.1304,
+        "critic_pass_rate": 0.0,
+        "abstention_accuracy": 0.9,
+        "task_success_rate": 0.2,
+        "answerable_cases": 22,
+        "answers_evaluated": 23,
+        "critic_evaluated": 23,
+        "sample_count": 30
+      }
+    }
+  },
+  "operations": {
+    "average_latency_ms": 761.35,
+    "prompt_tokens": 31574,
+    "completion_tokens": 5596,
+    "api_cost": "0"
+  }
+}
