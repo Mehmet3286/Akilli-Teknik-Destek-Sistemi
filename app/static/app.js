@@ -184,11 +184,17 @@ async function loadDashboard() {
     <div class="stat"><strong>${data.human_corrections}</strong>İnsan düzeltmesi</div>
     <div class="stat"><strong>${data.average_rating ?? "-"}</strong>Ortalama değerlendirme (${data.rating_count})</div>
   `;
+  const weekly = data.weekly_report;
   document.getElementById("category-stats").innerHTML = `
     <h3>Kategori dağılımı</h3>
     ${data.categories.map((item) => (
       `<p>${escapeHtml(turkishCategory(item.name))}: ${item.count}</p>`
     )).join("")}
+    <h3>Son ${weekly.period_days} gün</h3>
+    <p>Açılan: ${weekly.opened} · Çözülen: ${weekly.resolved} · SLA içinde: ${weekly.resolved_within_sla} · SLA aşıldı: ${weekly.resolved_after_sla} · Açık ve gecikmiş: ${weekly.open_overdue}</p>
+    <p>Tekrarlayan başlıklar: ${weekly.recurring_issues.length
+      ? weekly.recurring_issues.map((item) => `${escapeHtml(item.title)} (${item.count})`).join(" · ")
+      : "yok"}</p>
   `;
 }
 
@@ -198,6 +204,7 @@ async function loadEvaluation() {
   const names = {
     keyword_rules: "Kural tabanlı",
     tfidf_logistic_regression: "TF-IDF + lojistik regresyon",
+    hybrid_keyword_candidate: "TF-IDF + sınırlı Türkçe anahtar kelime (aday)",
     llm_only: "Yalnızca LLM",
     classic_rag: "Klasik RAG",
     agentic_rag: "Ajanlı RAG",
@@ -223,6 +230,14 @@ async function loadEvaluation() {
     </div>
   `;
   const metrics = evaluation.classification;
+  const criticReasons = evaluation.rag.critic_failure_reasons || {};
+  const agenticSteps = evaluation.rag.agentic_steps || {};
+  const turkishRag = evaluation.turkish_evaluation.llm_benchmark?.rag;
+  const turkishCriticReasons = turkishRag?.critic_failure_reasons || {};
+  const turkishAgenticSteps = turkishRag?.agentic_steps || {};
+  const renderCriticReasons = (reasons) => Object.keys(reasons).length
+    ? `<ul>${Object.entries(reasons).map(([reason, count]) => `<li>${escapeHtml(reason)}: ${count}</li>`).join("")}</ul>`
+    : "<p>Henüz LLM kıyaslaması çalıştırılmadı.</p>";
   document.getElementById("evaluation-content").innerHTML = `
     <div class="stats">
       <div class="stat"><strong>${formatMetric(metrics.accuracy)}</strong>Doğruluk</div>
@@ -230,13 +245,48 @@ async function loadEvaluation() {
       <div class="stat"><strong>${formatMetric(evaluation.routing.top1_accuracy)}</strong>Top-1 ekip</div>
       <div class="stat"><strong>${formatMetric(evaluation.routing.top3_accuracy)}</strong>Top-3 ekip</div>
     </div>
+    <p>Üretimde TF-IDF sınıflandırıcısı kullanılır; anahtar kelime ağırlıklı aday,
+      aynı örneklerde TF-IDF'ten iyi olduğu ölçülene kadar etkinleştirilmez.</p>
+    <p>657 kayıtlık tam test bölümünde TF-IDF doğruluğu: ${formatMetric(evaluation.classification_test.tfidf_logistic_regression.accuracy)} ·
+      ağırlıklı aday: ${formatMetric(evaluation.classification_test.hybrid.accuracy)}.</p>
+    ${renderComparison(
+      "Sınıflandırıcı seçimi — aynı 100 kayıt",
+      evaluation.common_test_sample.classifier_candidate_comparison,
+    )}
     <p class="small">LLM karşılaştırma durumu: ${escapeHtml(evaluation.llm_benchmark.status)} ·
       model: ${escapeHtml(evaluation.llm_benchmark.model || "-")} ·
       ortak örnek: ${evaluation.llm_benchmark.sample_count}</p>
     ${renderComparison("Aynı test alt kümesindeki yöntemler", evaluation.baseline_comparison)}
     <div class="dialog-section">
-      <h3>RAG ve iş akışı ölçütleri</h3>
-      <p>Kaynak bulma başarısı: ${formatMetric(evaluation.rag.retrieval_hit_rate)}</p>
+      <h3>Türkçe test kümesi (${evaluation.turkish_evaluation.sample_count} kayıt)</h3>
+      <p>Kategori dağılımı: ${Object.entries(evaluation.turkish_evaluation.per_category_counts)
+        .map(([category, count]) => `${escapeHtml(turkishCategory(category))}: ${count}`)
+        .join(" · ")}</p>
+      <p>Türkçe ağırlıklı aday doğruluğu (etkin değil): ${formatMetric(evaluation.turkish_evaluation.hybrid.accuracy)}
+        (95% GA ${formatMetric(evaluation.turkish_evaluation.hybrid.accuracy_ci95.lower)}–${formatMetric(evaluation.turkish_evaluation.hybrid.accuracy_ci95.upper)})</p>
+      <p>TF-IDF doğruluğu: ${formatMetric(evaluation.turkish_evaluation.tfidf_logistic_regression.accuracy)}
+        · Belge düzeyinde RAG isabeti: ${formatMetric(evaluation.turkish_evaluation.document_retrieval.hit_rate)}
+        (${evaluation.turkish_evaluation.document_retrieval.hits}/${evaluation.turkish_evaluation.document_retrieval.sample_count}; 95% GA
+        ${formatMetric(evaluation.turkish_evaluation.document_retrieval.hit_rate_ci95.lower)}–${formatMetric(evaluation.turkish_evaluation.document_retrieval.hit_rate_ci95.upper)})</p>
+      <p>Türkçe beş yöntem karşılaştırması: ${escapeHtml(evaluation.turkish_evaluation.llm_benchmark?.status || "Henüz çalıştırılmadı")}
+        · örnek: ${evaluation.turkish_evaluation.llm_benchmark?.sample_count || 0}</p>
+      ${renderComparison("Türkçe kümede aynı örnekler", evaluation.turkish_evaluation.baseline_comparison)}
+      <h4>Türkçe Agentic RAG ölçümleri</h4>
+      <p>Belge düzeyinde isabet: ${formatMetric(turkishRag?.retrieval_hit_rate)} ·
+        atıf doğruluğu: ${formatMetric(turkishRag?.citation_accuracy)} ·
+        Critic geçişi: ${formatMetric(turkishRag?.critic_pass_rate)} ·
+        doğru çekimserlik: ${formatMetric(turkishRag?.abstention_accuracy)}</p>
+      <h4>Türkçe Agentic RAG Critic başarısızlık nedenleri</h4>
+      ${renderCriticReasons(turkishCriticReasons)}
+      <p>Ajan adımları: yeniden arama ${turkishAgenticSteps.retrieval_retry_attempts ?? 0}
+        (Critic iyileşmesi ${turkishAgenticSteps.retrieval_retry_critic_improvements ?? 0}) ·
+        takip sorusu ${turkishAgenticSteps.follow_up_questions ?? 0} ·
+        örnek araç çağrısı ${turkishAgenticSteps.mock_tool_executions ?? 0}/${turkishAgenticSteps.tool_requests ?? 0}</p>
+    </div>
+    <div class="dialog-section">
+      <h3>Çok dilli benchmark RAG ve iş akışı ölçütleri</h3>
+      <p>Bilgi tabanı Türkçe olduğu için bu kümedeki RAG sonuçları dil eşleşmesi kısıtı taşır; belge isabeti Türkçe kümede ayrıca gösterilir.</p>
+      <p>Çok dilli kümede belge düzeyinde isabet ölçülmedi (soru başına altın belge etiketi yok).</p>
       <p>Atıf doğruluğu: ${formatMetric(evaluation.rag.citation_accuracy)}</p>
       <p>Kaynağa dayalı yanıt oranı: ${formatMetric(evaluation.rag.critic_pass_rate)}</p>
       <p>Kanıtsız soruda çekimserlik: ${formatMetric(evaluation.rag.abstention_accuracy)}</p>
@@ -245,6 +295,12 @@ async function loadEvaluation() {
       <p>Ortalama model gecikmesi: ${evaluation.operations.average_latency_ms ?? "-"} ms</p>
       <p>Toplam girdi / çıktı tokenı: ${evaluation.operations.prompt_tokens ?? 0} / ${evaluation.operations.completion_tokens ?? 0}</p>
       <p>Yerel model API maliyeti: ${evaluation.operations.api_cost ?? "0"} (yerel çalıştırma)</p>
+      <h4>Agentic RAG Critic başarısızlık nedenleri</h4>
+      ${renderCriticReasons(criticReasons)}
+      <p>Ajan adımları: yeniden arama ${agenticSteps.retrieval_retry_attempts ?? 0}
+        (Critic iyileşmesi ${agenticSteps.retrieval_retry_critic_improvements ?? 0}) ·
+        takip sorusu ${agenticSteps.follow_up_questions ?? 0} ·
+        örnek araç çağrısı ${agenticSteps.mock_tool_executions ?? 0}/${agenticSteps.tool_requests ?? 0}</p>
     </div>
     <p class="small">${escapeHtml(evaluation.limitations.join(" "))}</p>
   `;
@@ -258,12 +314,12 @@ async function runEvaluation() {
   const button = document.getElementById("run-evaluation");
   const status = document.getElementById("evaluation-status");
   const sampleSize = Number(document.getElementById("evaluation-sample-size").value);
-  if (!Number.isInteger(sampleSize) || sampleSize < 1 || sampleSize > 657) {
-    throw new Error("Örnek sayısı 1 ile 657 arasında olmalıdır.");
+  if (!Number.isInteger(sampleSize) || sampleSize < 100 || sampleSize > 102) {
+    throw new Error("İki veri kümesini birlikte karşılaştırırken örnek sayısı 100 ile 102 arasında olmalıdır.");
   }
   button.disabled = true;
   status.textContent =
-    `Karşılaştırma çalışıyor (${sampleSize} kayıt); süre donanıma ve örnek sayısına bağlıdır.`;
+    `Çok dilli ve Türkçe kümeler çalışıyor (her biri en az 100, en çok ${sampleSize} kayıt); süre model hızına bağlıdır.`;
   try {
     await request("/api/evaluation/run", {
       method: "POST",
@@ -378,6 +434,7 @@ async function renderTicketDetail(ticket) {
       <p><strong>Atanan ekip/teknisyen:</strong> ${escapeHtml(turkishTeam(ticket.assigned_team || "-"))} · ${escapeHtml(ticket.assignee_name || "-")}</p>
       <p><strong>SLA son zamanı:</strong> ${escapeHtml(ticket.sla_due_at || "-")}</p>
       <p><strong>Yanıt:</strong> ${escapeHtml(ticket.solution || "Henüz yanıt yok.")}</p>
+      ${ticket.follow_up_question ? `<p><strong>Eksik bilgi için takip sorusu:</strong> ${escapeHtml(ticket.follow_up_question)}</p>` : ""}
       <p><strong>Kaynak denetimi:</strong> ${escapeHtml(turkishLlmStatus(ticket.llm_status))}</p>
     </div>
     <div class="dialog-section">

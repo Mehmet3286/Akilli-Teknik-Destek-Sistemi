@@ -20,7 +20,13 @@ from app.auth import (
 )
 from app.classifier import TicketClassifier
 from app.database import connect, dict_rows, init_db
-from app.evaluation import evaluate, run_llm_benchmark
+from app.evaluation import (
+    BENCHMARK_PATH,
+    SAMPLE_SIZE,
+    TURKISH_BENCHMARK_PATH,
+    evaluate,
+    run_llm_benchmark,
+)
 from app.llm import OllamaClient
 from app.rag import RagEngine
 from app.workflow import (
@@ -94,7 +100,7 @@ class TicketFeedback(BaseModel):
 
 
 class EvaluationRun(BaseModel):
-    sample_size: int = Field(default=30, ge=1, le=657)
+    sample_size: int = Field(default=SAMPLE_SIZE, ge=SAMPLE_SIZE, le=102)
     seed: int = Field(default=42, ge=0, le=2_147_483_647)
 
 
@@ -280,7 +286,9 @@ def reanalyze(
         ticket = analyze_ticket(ticket_id, classifier, rag_engine, llm_client)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except (ValueError, RuntimeError) as exc:
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=f"Kayıt analiz edilemedi: {exc}") from exc
     return {"ticket": ticket}
 
@@ -441,6 +449,44 @@ def dashboard(_: dict = Depends(require_roles("technician"))):
                 """
             )
         )
+        weekly_row = db.execute(
+            """
+            SELECT COUNT(*) AS opened,
+                   SUM(CASE WHEN status='Çözüldü' AND resolved_at IS NOT NULL
+                                 AND datetime(resolved_at) >= datetime('now', '-7 days')
+                                 AND datetime(resolved_at) <= datetime('now')
+                            THEN 1 ELSE 0 END) AS resolved,
+                   SUM(CASE WHEN status='Çözüldü' AND resolved_at IS NOT NULL
+                                 AND datetime(resolved_at) >= datetime('now', '-7 days')
+                                 AND datetime(resolved_at) <= datetime('now')
+                                 AND sla_due_at IS NOT NULL
+                                 AND datetime(resolved_at) <= datetime(sla_due_at)
+                            THEN 1 ELSE 0 END) AS resolved_within_sla,
+                   SUM(CASE WHEN status='Çözüldü' AND resolved_at IS NOT NULL
+                                 AND datetime(resolved_at) >= datetime('now', '-7 days')
+                                 AND datetime(resolved_at) <= datetime('now')
+                                 AND sla_due_at IS NOT NULL
+                                 AND datetime(resolved_at) > datetime(sla_due_at)
+                            THEN 1 ELSE 0 END) AS resolved_after_sla,
+                   SUM(CASE WHEN status!='Çözüldü' AND sla_due_at IS NOT NULL
+                                 AND datetime(sla_due_at) < datetime('now')
+                            THEN 1 ELSE 0 END) AS open_overdue
+            FROM tickets
+            """
+        ).fetchone()
+        recurring_issues = dict_rows(
+            db.execute(
+                """
+                SELECT lower(trim(title)) AS title, COUNT(*) AS count
+                FROM tickets
+                WHERE datetime(created_at) >= datetime('now', '-7 days')
+                GROUP BY lower(trim(title))
+                HAVING COUNT(*) > 1
+                ORDER BY count DESC, title
+                LIMIT 10
+                """
+            ).fetchall()
+        )
     return {
         "total": total,
         "open": open_count,
@@ -452,6 +498,15 @@ def dashboard(_: dict = Depends(require_roles("technician"))):
         "average_rating": round(ratings[0], 2) if ratings[0] is not None else None,
         "rating_count": ratings[1],
         "categories": categories,
+        "weekly_report": {
+            "period_days": 7,
+            "opened": weekly_row["opened"] or 0,
+            "resolved": weekly_row["resolved"] or 0,
+            "resolved_within_sla": weekly_row["resolved_within_sla"] or 0,
+            "resolved_after_sla": weekly_row["resolved_after_sla"] or 0,
+            "open_overdue": weekly_row["open_overdue"] or 0,
+            "recurring_issues": recurring_issues,
+        },
     }
 
 
@@ -476,12 +531,18 @@ def run_evaluation(
     _: dict = Depends(require_roles("technician")),
 ):
     try:
-        run_llm_benchmark(
-            llm_client,
-            classifier=classifier,
-            sample_limit=payload.sample_size,
-            seed=payload.seed,
-        )
+        for dataset, save_path in (
+            ("multilingual", BENCHMARK_PATH),
+            ("turkish", TURKISH_BENCHMARK_PATH),
+        ):
+            run_llm_benchmark(
+                llm_client,
+                classifier=classifier,
+                sample_limit=payload.sample_size,
+                seed=payload.seed,
+                dataset=dataset,
+                save_path=save_path,
+            )
         return {"evaluation": evaluate(llm_client, classifier)}
     except (RuntimeError, ValueError) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc

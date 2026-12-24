@@ -19,6 +19,10 @@ ACTION_TERMS = (
     "grant access",
     "reset password",
 )
+SUPPORT_STOP_WORDS = {
+    "and", "are", "for", "from", "in", "is", "it", "of", "on", "the", "to",
+    "ve", "bir", "bu", "da", "de", "ile", "icin", "olan", "olarak", "veya",
+}
 
 
 def _normalize(text: str) -> str:
@@ -27,7 +31,11 @@ def _normalize(text: str) -> str:
 
 
 def _words(text: str) -> set[str]:
-    return set(re.findall(r"[a-z0-9]+", _normalize(text)))
+    return {
+        word
+        for word in re.findall(r"[a-z0-9]+", _normalize(text))
+        if len(word) > 2 and word not in SUPPORT_STOP_WORDS
+    }
 
 
 def critic_check(
@@ -60,12 +68,27 @@ def critic_check(
     known_ids = {source.get("id") for source in sources}
     citations = citation_ids or []
     answer_ids = set(re.findall(r"\[([A-Za-z0-9_-]+)\]", solution))
+    citation_failure_reasons = []
+    if not answer_ids:
+        citation_failure_reasons.append("yanıtta [KAYNAK_ID] biçiminde atıf yok")
+    elif not answer_ids <= known_ids:
+        citation_failure_reasons.append("yanıtta getirilmeyen kaynak kimliği var")
+    if not citations:
+        citation_failure_reasons.append("citations listesi boş")
+    elif set(citations) != answer_ids:
+        citation_failure_reasons.append(
+            "yanıt atıfları ile citations listesi uyuşmuyor"
+        )
+    if citations and not set(citations) <= known_ids:
+        citation_failure_reasons.append(
+            "citations listesinde getirilmeyen kaynak kimliği var"
+        )
     citations_valid = (
         bool(citations)
         and bool(answer_ids)
         and set(citations) <= known_ids
         and answer_ids <= known_ids
-        and set(citations) <= answer_ids
+        and set(citations) == answer_ids
     )
     if not citations_valid:
         citation_failure = True
@@ -82,17 +105,23 @@ def critic_check(
         reasons.append("kaynak desteği yetersiz")
     if citation_failure:
         reasons.append("geçerli kaynak atfı yok")
+        reasons.extend(citation_failure_reasons)
     if prompt_injection:
         reasons.append("güvenilmeyen talimatta prompt injection işareti")
     if unsafe_direct_action:
         reasons.append("etkili işlem önerisi insan onayı gerektiriyor")
     if not llm_review_valid:
         reasons.append("bağımsız Critic denetimi başarısız")
+        if llm_review is not None and not llm_review.get("cited_ids_valid"):
+            reasons.append(
+                "bağımsız Critic atıfları yanıtla uyuşmuyor veya geçersiz"
+            )
     passed = not reasons
     return {
         "source_consistent": source_consistent,
         "source_overlap": round(source_overlap, 3),
         "citations_valid": citations_valid,
+        "citation_failure_reasons": citation_failure_reasons,
         "prompt_injection_detected": prompt_injection,
         "unsafe_direct_action": unsafe_direct_action,
         "llm_review_valid": llm_review_valid,

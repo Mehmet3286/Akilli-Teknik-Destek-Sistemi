@@ -1,5 +1,7 @@
 import csv
 import inspect
+import re
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -30,6 +32,14 @@ TRAINING_TEXTS = [
     "excel dosyasini acamiyorum uygulama hata veriyor",
     "kurumsal yazilimda hata kodu ve crash",
     "genel destek talebi icin yardim ve bilgi gerekiyor",
+    "DNS sunucusundan yanıt alınamıyor, kurum içi adlar çözümlenmiyor",
+    "Ağ geçidi bağlantısı aralıklı kesiliyor; kablolu ve kablosuz erişim etkileniyor",
+    "Ofis dışındaki cihaz şirket VPN tünelini başlatamıyor; hata numarası kaydedildi",
+    "Dosya sunucusu adı çözümlenmiyor; IP adresiyle bağlantı testi başarılı",
+    "Yazdırma sunucusu kuyruğuna iş gönderilemiyor; diğer uygulamalar normal çalışıyor",
+    "Barkod yazıcısında etiketler boş çıkıyor; sarf ve bağlantı durumu incelenmeli",
+    "Tarayıcı çok sayfalı belgeyi eksik iletiyor; cihaz hata kodu kaydedildi",
+    "Yazıcı sürücü seçeneği kayboldu; yönetilen ayarların kontrol edilmesi gerekiyor",
 ]
 TRAINING_LABELS = [
     "Donanim", "Donanim", "Donanim",
@@ -37,13 +47,15 @@ TRAINING_LABELS = [
     "Yazdirma", "Yazdirma",
     "Erisim", "Erisim",
     "Yazilim", "Yazilim", "Diger",
+    "Ag", "Ag", "Ag", "Ag",
+    "Yazdirma", "Yazdirma", "Yazdirma", "Yazdirma",
 ]
 TURKISH_KEYWORDS = {
-    "Donanim": ("bilgisayar", "masaustu", "ekran", "sarj", "donanim"),
-    "Ag": ("bağlantı", "baglanti", "ağ", "ag ", "kopuyor", "kablolu", "kablosuz"),
-    "Yazdirma": ("yazici", "yazıcı", "kagit", "kağıt", "kuyruk", "çıktı", "cikti"),
-    "Erisim": ("sifre", "şifre", "parola", "kilit", "yetki", "hesap", "giris", "erişim", "erisim"),
-    "Yazilim": ("uygulama", "yazılım", "yazilim", "hata", "açılmıyor", "acilmiyor"),
+    "Donanim": ("bilgisayar", "masaustu", "ekran", "sarj", "donanim", "laptop", "klavye", "mouse"),
+    "Ag": ("internet", "wifi", "ag", "vpn", "ip adresi", "router", "kablosuz", "ethernet"),
+    "Yazdirma": ("yazici", "printer", "kagit", "kuyruk", "cikti", "toner", "tarayici"),
+    "Erisim": ("sifre", "parola", "kilit", "yetki", "hesap", "giris", "erisim", "oturum"),
+    "Yazilim": ("uygulama", "yazilim", "program", "hata kodu", "excel", "outlook", "tarayici"),
 }
 KEYWORDS = {
     "Donanim": (
@@ -122,6 +134,9 @@ class ClassificationResult:
 
 
 class TicketClassifier:
+    KEYWORD_WEIGHT = 0.035
+    MAX_KEYWORD_BONUS = 0.12
+
     def __init__(self) -> None:
         self.training_rows = list(zip(TRAINING_TEXTS, TRAINING_LABELS))
         self.training_rows.extend(load_zenodo_split("train"))
@@ -174,11 +189,63 @@ class TicketClassifier:
 
     @staticmethod
     def _keyword_scores(text: str) -> dict[str, int]:
-        normalized = text.lower()
+        normalized = TicketClassifier._normalize_text(text)
+        tokens = set(re.findall(r"[a-z0-9]+", normalized))
         return {
-            category: sum(normalized.count(word) for word in words)
+            category: sum(
+                1
+                for word in words
+                if (
+                    len(word_tokens := word.split()) > 1
+                    and " ".join(word_tokens) in normalized
+                )
+                or (
+                    len(word_tokens) == 1
+                    and any(
+                        token == word_tokens[0]
+                        or (
+                            len(word_tokens[0]) >= 5
+                            and token.startswith(word_tokens[0])
+                        )
+                        for token in tokens
+                    )
+                )
+            )
             for category, words in KEYWORDS.items()
         }
+
+    @staticmethod
+    def _normalize_text(text: str) -> str:
+        normalized = unicodedata.normalize("NFKD", text.casefold())
+        normalized = "".join(
+            character
+            for character in normalized
+            if not unicodedata.combining(character)
+        )
+        return normalized.replace("ı", "i")
+
+    @staticmethod
+    def _turkish_keyword_scores(text: str) -> dict[str, int]:
+        normalized = TicketClassifier._normalize_text(text)
+        tokens = set(re.findall(r"[a-z0-9]+", normalized))
+        scores = {}
+        for category, words in TURKISH_KEYWORDS.items():
+            score = 0
+            for word in words:
+                word_tokens = TicketClassifier._normalize_text(word).split()
+                if len(word_tokens) > 1:
+                    score += " ".join(word_tokens) in normalized
+                else:
+                    score += any(
+                        token == word_tokens[0]
+                        or (
+                            len(word_tokens[0]) >= 5
+                            and token.startswith(word_tokens[0])
+                        )
+                        for token in tokens
+                    )
+            scores[category] = score
+        return scores
 
     def predict_keywords(self, text: str, impact: str, urgency: str) -> ClassificationResult:
         scores = self._keyword_scores(text)
@@ -200,18 +267,18 @@ class TicketClassifier:
         category, confidence = ranked[0]
         return self._result(category, impact, urgency, confidence)
 
-    def predict(self, text: str, impact: str, urgency: str) -> ClassificationResult:
-        model_result = self.predict_tfidf(text, impact, urgency)
-        normalized = text.lower()
-        local_scores = {
-            category: sum(normalized.count(word) for word in words)
-            for category, words in TURKISH_KEYWORDS.items()
-        }
-        keyword_category = max(local_scores, key=lambda label: (local_scores[label], label))
-        if local_scores[keyword_category] > 0:
-            confidence = max(
-                model_result.confidence,
-                0.55 + 0.08 * local_scores[keyword_category],
+    def predict_hybrid(
+        self, text: str, impact: str, urgency: str
+    ) -> ClassificationResult:
+        probabilities = dict(self.rank_tfidf(text))
+        for category, matches in self._turkish_keyword_scores(text).items():
+            probabilities[category] += min(
+                self.MAX_KEYWORD_BONUS, matches * self.KEYWORD_WEIGHT
             )
-            return self._result(keyword_category, impact, urgency, confidence)
-        return model_result
+        category, confidence = max(
+            probabilities.items(), key=lambda item: (item[1], item[0])
+        )
+        return self._result(category, impact, urgency, confidence)
+
+    def predict(self, text: str, impact: str, urgency: str) -> ClassificationResult:
+        return self.predict_tfidf(text, impact, urgency)

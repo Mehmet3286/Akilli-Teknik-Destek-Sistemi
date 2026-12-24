@@ -1,11 +1,17 @@
 import json
+import re
 import sqlite3
 from typing import Any
 
 from app.critic import critic_check
 from app.database import connect
 from app.llm import LLMResponseError, LLMUnavailableError, OllamaClient
-from app.rag import RagEngine, needs_approval, redact_sensitive_text
+from app.rag import (
+    RagEngine,
+    _normalize_for_match,
+    needs_approval,
+    redact_sensitive_text,
+)
 
 SLA_HOURS = {
     "Kritik": 1,
@@ -90,6 +96,49 @@ def create_ticket(
     return ticket_id
 
 
+def _follow_up_question(category: str, description: str) -> str | None:
+    normalized = _normalize_for_match(description)
+    vague_phrases = (
+        "calismiyor",
+        "olmuyor",
+        "acilmiyor",
+        "hata var",
+        "sorun var",
+        "bozuk",
+        "not working",
+        "does not work",
+    )
+    is_vague = any(
+        re.search(rf"(?<!\w){re.escape(phrase)}(?!\w)", normalized)
+        for phrase in vague_phrases
+    )
+    if len(re.findall(r"\w+", description)) > 6 and not is_vague:
+        return None
+    questions = {
+        "Donanim": "Cihazın marka/modeli ve ekranda görünen hata ya da ışık durumu nedir?",
+        "Ag": "Sorun hangi konumda ve kablolu, kablosuz veya VPN bağlantılarından hangisinde görülüyor?",
+        "Yazdirma": "Yazıcının modeli, ekrandaki hata mesajı ve etkilenen bilgisayar hangisi?",
+        "Erisim": "Hangi uygulama veya kaynak için erişim gerekiyor ve tam hata mesajı nedir?",
+        "Yazilim": "Etkilenen uygulamanın adı/sürümü ve görünen hata kodu nedir?",
+        "Diger": "Sorun hangi hizmette, ne zaman başladı ve ekranda hangi belirti görülüyor?",
+    }
+    return questions[category]
+
+
+def _mock_read_only_diagnostic(category: str, text: str) -> dict | None:
+    if category != "Ag" or not re.search(
+        r"(?<!\w)(internet|wifi|wi-fi|vpn|ağ|ag|ethernet)(?!\w)",
+        text.casefold(),
+    ):
+        return None
+    return {
+        "tool": "mock_network_status",
+        "mode": "mock",
+        "read_only": True,
+        "simulated_result": "Gerçek altyapı sorgulanmadı; tanılama aracı örnek kipinde.",
+    }
+
+
 def analyze_ticket(
     ticket_id: int,
     classifier: Any,
@@ -100,22 +149,61 @@ def analyze_ticket(
         ticket = db.execute("SELECT * FROM tickets WHERE id=?", (ticket_id,)).fetchone()
         if ticket is None:
             raise KeyError("Destek kaydı bulunamadı.")
+        if ticket["status"] in {"Çözüldü", "Reddedildi"}:
+            raise ValueError("Çözülen veya reddedilen kayıt yeniden analiz edilemez.")
 
     text = f"{ticket['title']} {ticket['description']}"
     result = classifier.predict(text, ticket["impact"], ticket["urgency"])
+    diagnostic_result: dict | None = None
+    follow_up_question = _follow_up_question(
+        result.category, ticket["description"]
+    )
+    if follow_up_question:
+        log_action(ticket_id, "ajan_takip_sorusu", follow_up_question)
     sources = rag.retrieve(text, result.category)
     generated: dict | None = None
     llm_review: dict | None = None
     llm_error: str | None = None
+    usage_rows: list[dict] = []
     if sources:
         try:
             generated = rag.generate_answer(
                 text, result.category, sources, llm, mode="agentic_rag"
             )
+            if generated.get("usage"):
+                usage_rows.append(generated["usage"])
+            if generated.get("tool_call") == "mock_network_status":
+                diagnostic_result = _mock_read_only_diagnostic(
+                    result.category, text
+                )
+                if diagnostic_result:
+                    log_action(
+                        ticket_id,
+                        "ajan_tanilama_araci",
+                        json.dumps(diagnostic_result, ensure_ascii=False),
+                    )
+                    generated = rag.generate_answer(
+                        text,
+                        result.category,
+                        sources,
+                        llm,
+                        mode="agentic_rag",
+                        tool_context=diagnostic_result,
+                    )
+                    if generated.get("usage"):
+                        usage_rows.append(generated["usage"])
+                else:
+                    log_action(
+                        ticket_id,
+                        "ajan_tanilama_araci_reddedildi",
+                        "İstenen örnek araç bu kategori veya talep için uygun değil.",
+                    )
             if not generated["abstained"]:
                 llm_review = rag.critic_review(
                     text, generated["answer"], sources, llm
                 )
+                if llm_review.get("usage"):
+                    usage_rows.append(llm_review["usage"])
         except (LLMUnavailableError, LLMResponseError, ValueError) as exc:
             llm_error = str(exc)
 
@@ -140,6 +228,58 @@ def analyze_ticket(
         citation_ids=candidate_citations,
         llm_review=llm_review,
     )
+    if not critic["source_consistent"]:
+        rewritten_query = f"teknik destek belirti güvenli kontrol adımları {text}"
+        retry_sources = rag.retrieve(rewritten_query, None)
+        if retry_sources:
+            try:
+                retry_generated = rag.generate_answer(
+                    rewritten_query,
+                    result.category,
+                    retry_sources,
+                    llm,
+                    mode="agentic_rag",
+                )
+                if retry_generated.get("usage"):
+                    usage_rows.append(retry_generated["usage"])
+                retry_review = None
+                if not retry_generated["abstained"]:
+                    retry_review = rag.critic_review(
+                        rewritten_query,
+                        retry_generated["answer"],
+                        retry_sources,
+                        llm,
+                    )
+                    if retry_review.get("usage"):
+                        usage_rows.append(retry_review["usage"])
+                retry_critic = critic_check(
+                    retry_generated["answer"],
+                    retry_sources,
+                    ticket["description"],
+                    citation_ids=retry_generated["citations"],
+                    llm_review=retry_review,
+                )
+                log_action(
+                    ticket_id,
+                    "ajan_yeniden_arama",
+                    f"Yeniden yazılmış sorguyla {len(retry_sources)} kaynak bulundu; "
+                    f"Critic={retry_critic['result']}.",
+                )
+                if len(retry_critic["reasons"]) < len(critic["reasons"]):
+                    sources = retry_sources
+                    generated = retry_generated
+                    llm_review = retry_review
+                    critic = retry_critic
+                    candidate_solution = retry_generated["answer"]
+                    candidate_citations = retry_generated["citations"]
+            except (LLMUnavailableError, LLMResponseError, ValueError) as exc:
+                log_action(ticket_id, "ajan_yeniden_arama_hatasi", str(exc))
+        else:
+            log_action(
+                ticket_id,
+                "ajan_yeniden_arama",
+                "Yeniden yazılmış sorguyla kaynak bulunamadı.",
+            )
     answer_approved = (
         generated is not None
         and not generated["abstained"]
@@ -148,10 +288,8 @@ def analyze_ticket(
     )
     if answer_approved:
         solution = candidate_solution
-        citations = candidate_citations
     else:
         solution = fallback_solution
-        citations = []
     approval = (
         needs_approval(ticket["description"], result.priority, result.confidence)
         or not answer_approved
@@ -161,12 +299,6 @@ def analyze_ticket(
         or bool(generated and generated.get("requires_approval"))
     )
     status = "Onay Bekliyor" if approval else "Atama Taslağı"
-    usage_rows = [
-        item for item in (
-            generated.get("usage") if generated else None,
-            llm_review.get("usage") if llm_review else None,
-        ) if item
-    ]
     prompt_tokens = sum(item["prompt_tokens"] for item in usage_rows)
     completion_tokens = sum(item["completion_tokens"] for item in usage_rows)
     latency_ms = sum(item["duration_ms"] for item in usage_rows) if usage_rows else None
@@ -187,7 +319,7 @@ def analyze_ticket(
             UPDATE tickets
             SET category=?, priority=?, team=?, assigned_team=?, assigned_to_id=NULL,
                 confidence=?, status=?, solution=?, sources=?, requires_approval=?,
-                model_name=?, llm_status=?, llm_prompt_tokens=?,
+                model_name=?, llm_status=?, follow_up_question=?, llm_prompt_tokens=?,
                 llm_completion_tokens=?, llm_latency_ms=?,
                 first_response_at=COALESCE(first_response_at, datetime('now')),
                 sla_due_at=COALESCE(sla_due_at, datetime('now', ?)),
@@ -206,6 +338,7 @@ def analyze_ticket(
                 int(approval),
                 model_name,
                 llm_status,
+                follow_up_question,
                 prompt_tokens,
                 completion_tokens,
                 latency_ms,
@@ -440,6 +573,7 @@ def resolve_ticket(ticket_id: int, resolution: str, actor: dict) -> dict:
             """
             UPDATE tickets
             SET status='Çözüldü', resolution=?, resolved_by_id=?,
+                resolved_at=datetime('now'),
                 updated_at=datetime('now')
             WHERE id=?
             """,
