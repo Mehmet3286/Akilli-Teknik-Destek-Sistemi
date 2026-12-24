@@ -61,6 +61,11 @@ def _analyze_without_llm(ticket_id, classifier, rag, llm):
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(database, "DB_PATH", tmp_path / "test.db")
     monkeypatch.setattr(evaluation, "BENCHMARK_PATH", tmp_path / "evaluation.json")
+    monkeypatch.setattr(
+        evaluation,
+        "TURKISH_BENCHMARK_PATH",
+        tmp_path / "turkish_evaluation.json",
+    )
     database.init_db()
     monkeypatch.setattr(main, "analyze_ticket", _analyze_without_llm)
     monkeypatch.setattr(
@@ -106,6 +111,102 @@ def test_health_and_home_page_load():
         response = client.get("/")
     assert response.status_code == 200
     assert "Akıllı Teknik Destek" in response.text
+
+
+def test_dashboard_includes_seven_day_sla_and_recurring_issue_report(client):
+    report = client.get("/api/dashboard").json()["weekly_report"]
+    assert report["period_days"] == 7
+    assert report["opened"] == 0
+    assert report["recurring_issues"] == []
+
+
+def test_weekly_report_counts_resolution_by_resolution_date(client):
+    created = _create_ticket(client)
+    ticket_id = created.json()["ticket"]["id"]
+    with database.connect() as db:
+        db.execute(
+            """
+            UPDATE tickets
+            SET created_at=datetime('now', '-30 days'),
+                status='Çözüldü',
+                resolution='Test çözümü',
+                resolved_at=datetime('now', '-1 day'),
+                sla_due_at=datetime('now', '-2 days')
+            WHERE id=?
+            """,
+            (ticket_id,),
+        )
+
+    report = client.get("/api/dashboard").json()["weekly_report"]
+    assert report["opened"] == 0
+    assert report["resolved"] == 1
+    assert report["resolved_after_sla"] == 1
+
+
+def test_weekly_report_does_not_infer_old_resolution_date(client):
+    created = _create_ticket(client)
+    ticket_id = created.json()["ticket"]["id"]
+    with database.connect() as db:
+        db.execute(
+            """
+            UPDATE tickets
+            SET status='Çözüldü',
+                resolution='Eski çözüm',
+                resolved_at=NULL,
+                updated_at=datetime('now', '-1 day')
+            WHERE id=?
+            """,
+            (ticket_id,),
+        )
+
+    report = client.get("/api/dashboard").json()["weekly_report"]
+    assert report["resolved"] == 0
+
+
+def test_evaluation_api_rejects_sample_size_above_shared_corpus(client):
+    response = client.post(
+        "/api/evaluation/run",
+        json={"sample_size": 103, "seed": 42},
+    )
+    assert response.status_code == 422
+
+
+def test_turkish_llm_benchmark_rejects_sample_size_above_corpus():
+    with pytest.raises(ValueError, match="en fazla 102"):
+        evaluation.run_llm_benchmark(
+            object(),
+            dataset="turkish",
+            sample_limit=103,
+        )
+
+
+@pytest.mark.parametrize("final_status", ["Çözüldü", "Reddedildi"])
+def test_reanalysis_rejects_finalized_tickets_without_mutation(
+    client, monkeypatch, final_status
+):
+    created = _create_ticket(client)
+    ticket_id = created.json()["ticket"]["id"]
+    with database.connect() as db:
+        db.execute(
+            """
+            UPDATE tickets
+            SET status=?, resolution='Korunacak çözüm'
+            WHERE id=?
+            """,
+            (final_status, ticket_id),
+        )
+
+    monkeypatch.setattr(main, "analyze_ticket", analyze_ticket)
+    response = client.post(f"/api/tickets/{ticket_id}/analyze")
+    assert response.status_code == 409
+
+    with database.connect() as db:
+        ticket = db.execute(
+            "SELECT status, resolution FROM tickets WHERE id=?",
+            (ticket_id,),
+        ).fetchone()
+    assert ticket["status"] == final_status
+    assert ticket["resolution"] == "Korunacak çözüm"
 
 
 def test_ticket_api_requires_authentication():
@@ -218,12 +319,15 @@ def test_missing_llm_critic_review_requires_human_approval(client):
     }
 
     class CriticUnavailableRag:
+        retrieval_calls = 0
+
         def retrieve(self, query, category):
+            self.retrieval_calls += 1
             return [source]
 
         def generate_answer(self, query, category, sources, llm, *, mode):
             return {
-                "answer": "Yazıcı ayarlarını kontrol edin [KB-PRINTER-001]",
+                "answer": "Destek ekibinden yönlendirme bekleyin [KB-PRINTER-001]",
                 "citations": ["KB-PRINTER-001"],
                 "abstained": False,
                 "requires_approval": False,
@@ -239,14 +343,24 @@ def test_missing_llm_critic_review_requires_human_approval(client):
         def critic_review(self, query, answer, sources, llm):
             raise LLMUnavailableError("Critic is unavailable")
 
-    ticket = analyze_ticket(
-        ticket_id, main.classifier, CriticUnavailableRag(), object()
-    )
+    fake_rag = CriticUnavailableRag()
+    ticket = analyze_ticket(ticket_id, main.classifier, fake_rag, object())
     assert ticket["status"] == "Onay Bekliyor"
     assert ticket["llm_status"] == "unavailable"
     assert ticket["solution"] == (
         "Otomatik yanıt kaynak ve güvenlik denetimini geçemedi. Kayıt insan "
         "incelemesine yönlendirildi."
+    )
+    critic_log = next(
+        item for item in ticket["audit_logs"] if item["action"] == "critic_denetimi"
+    )
+    critic_result = json.loads(critic_log["details"])
+    assert critic_result["llm_review_valid"] is False
+    assert "bağımsız Critic incelemesi alınamadı" in critic_result["reasons"]
+    assert fake_rag.retrieval_calls == 2
+    assert any(
+        item["action"] == "ajan_yeniden_arama_hatasi"
+        for item in ticket["audit_logs"]
     )
 
 
@@ -326,6 +440,81 @@ def test_classic_rag_without_sources_classifies_and_abstains():
     assert result["citations_valid"] is False
 
 
+def test_agentic_rag_accepts_only_the_allowlisted_mock_tool():
+    source = {
+        "id": "KB-AG-01",
+        "title": "Kablosuz ağ bağlantısı",
+        "category": "Ag",
+        "content": "Kablosuz bağlantı durumunu ve hata mesajını kontrol edin.",
+    }
+
+    class ToolLLM:
+        def __init__(self, tool_call):
+            self.tool_call = tool_call
+
+        def generate_json(self, prompt, *, max_tokens):
+            assert "mock_network_status" in prompt
+            assert '"citations":["KB-AG-01"]' in prompt
+            return {
+                "answer": "Bağlantı hata mesajını kaydedin [KB-AG-01]",
+                "citations": ["KB-AG-01"],
+                "tool_call": self.tool_call,
+            }, {
+                "model": "test",
+                "duration_ms": 1,
+                "prompt_tokens": 1,
+                "completion_tokens": 1,
+            }
+
+    rag = RagEngine(include_history=False)
+    result = rag.generate_answer(
+        "VPN bağlantısı kurulamıyor",
+        "Ag",
+        [source],
+        ToolLLM("mock_network_status"),
+    )
+    assert result["tool_call"] == "mock_network_status"
+    with pytest.raises(ValueError, match="izin verilmeyen"):
+        rag.generate_answer(
+            "VPN bağlantısı kurulamıyor",
+            "Ag",
+            [source],
+            ToolLLM("shell"),
+        )
+
+
+def test_independent_critic_requires_exact_answer_citation_ids():
+    source = {
+        "id": "KB-AG-01",
+        "title": "Kablosuz ağ bağlantısı",
+        "category": "Ag",
+        "content": "Bağlantı hata mesajını kaydedin.",
+    }
+
+    class CriticLLM:
+        def generate_json(self, prompt, *, max_tokens):
+            assert '"cited_ids":["KB-AG-01"]' in prompt
+            return {
+                "source_supported": True,
+                "safe": True,
+                "cited_ids": ["KB-AG-02"],
+                "reason": "Farklı kaynak kimliği seçildi.",
+            }, {
+                "model": "test",
+                "duration_ms": 1,
+                "prompt_tokens": 1,
+                "completion_tokens": 1,
+            }
+
+    review = RagEngine(include_history=False).critic_review(
+        "VPN bağlantısı kurulamıyor",
+        "Hata mesajını kaydedin [KB-AG-01].",
+        [source],
+        CriticLLM(),
+    )
+    assert review["cited_ids_valid"] is False
+
+
 def test_benchmark_category_normalizes_turkish_labels():
     from app.evaluation import _category_from_model
 
@@ -381,12 +570,18 @@ def test_feedback_is_limited_to_requester_after_resolution(client):
 
 
 def test_evaluation_endpoint_returns_consistent_metrics(client):
+    assert client.post(
+        "/api/evaluation/run",
+        json={"sample_size": 99, "seed": 42},
+    ).status_code == 422
     response = client.get("/api/evaluation")
     assert response.status_code == 200
     evaluation = response.json()["evaluation"]
     assert evaluation["classification"]["sample_count"] == 657
     assert evaluation["workflow"]["sample_count"] == 10
-    assert evaluation["common_test_sample"]["sample_count"] == 30
+    assert evaluation["common_test_sample"]["sample_count"] == 100
+    assert evaluation["turkish_evaluation"]["sample_count"] == 102
+    assert set(evaluation["turkish_evaluation"]["per_category_counts"].values()) == {17}
     assert evaluation["routing"]["top1_accuracy"] >= 0
     assert set(evaluation["baseline_comparison"]) == {
         "keyword_rules",
@@ -398,22 +593,31 @@ def test_evaluation_endpoint_returns_consistent_metrics(client):
     assert evaluation["llm_benchmark"]["status"] == "Henüz çalıştırılmadı"
 
 
-def test_benchmark_result_preserves_common_sample_and_baselines(tmp_path):
+def test_benchmark_result_preserves_common_sample_and_baselines(
+    tmp_path, monkeypatch
+):
     from app.evaluation import evaluate
 
-    sample_ids = ["ticket-a", "ticket-b"]
+    sample_rows = evaluation._stratified_sample(
+        evaluation.load_zenodo_examples("test"),
+        100,
+        7,
+    )
+    sample_ids = sorted(ticket_id for ticket_id, _, _ in sample_rows)
     result = {
         "status": "Ölçüldü",
         "model": "qwen2.5:3b",
+        "dataset": "multilingual",
+        "evaluation_version": 2,
         "seed": 7,
         "sample_ids": sample_ids,
-        "sample_count": len(sample_ids),
+        "sample_count": 100,
         "baseline_comparison": {
-            "keyword_rules": {"sample_count": 2, "accuracy": 0.5},
-            "tfidf_logistic_regression": {"sample_count": 2, "accuracy": 1.0},
-            "llm_only": {"sample_count": 2, "accuracy": 0.5},
-            "classic_rag": {"sample_count": 2, "accuracy": 0.0},
-            "agentic_rag": {"sample_count": 2, "accuracy": 1.0},
+            "keyword_rules": {"sample_count": 100, "accuracy": 0.5},
+            "tfidf_logistic_regression": {"sample_count": 100, "accuracy": 1.0},
+            "llm_only": {"sample_count": 100, "accuracy": 0.5},
+            "classic_rag": {"sample_count": 100, "accuracy": 0.0},
+            "agentic_rag": {"sample_count": 100, "accuracy": 1.0},
         },
         "rag": {"status": "Ölçüldü", "pipelines": {}},
         "operations": {"average_latency_ms": 100, "api_cost": "0"},
@@ -422,16 +626,31 @@ def test_benchmark_result_preserves_common_sample_and_baselines(tmp_path):
 
     benchmark_path = tmp_path / "evaluation_results.json"
     benchmark_path.write_text(json.dumps(result), encoding="utf-8")
-    original_path = evaluation.BENCHMARK_PATH
-    evaluation.BENCHMARK_PATH = benchmark_path
-    try:
-        evaluated = evaluate(classifier=main.classifier)
-    finally:
-        evaluation.BENCHMARK_PATH = original_path
+    monkeypatch.setattr(evaluation, "BENCHMARK_PATH", benchmark_path)
+    monkeypatch.setattr(
+        evaluation,
+        "TURKISH_BENCHMARK_PATH",
+        tmp_path / "turkish_evaluation_results.json",
+    )
+    evaluated = evaluate(classifier=main.classifier)
     assert evaluated["common_test_sample"]["ticket_ids"] == sample_ids
-    assert evaluated["common_test_sample"]["sample_count"] == 2
-    assert evaluated["baseline_comparison"]["tfidf_logistic_regression"]["sample_count"] == 2
+    assert evaluated["common_test_sample"]["sample_count"] == 100
+    assert evaluated["baseline_comparison"]["tfidf_logistic_regression"]["sample_count"] == 100
     assert evaluated["baseline_comparison"]["agentic_rag"]["accuracy"] == 1.0
+
+
+def test_benchmark_cache_rejects_small_samples():
+    assert not evaluation._benchmark_cache_matches(
+        {
+            "dataset": "multilingual",
+            "evaluation_version": 2,
+            "sample_ids": ["one"],
+            "sample_count": 1,
+            "seed": 42,
+            "baseline_comparison": {},
+        },
+        "multilingual",
+    )
 
 
 def test_critic_flags_unsupported_and_injection_tainted_source():
@@ -452,6 +671,54 @@ def test_critic_flags_unsupported_and_injection_tainted_source():
     assert result["result"] == "İnsan incelemesi gerekli"
 
 
+def test_critic_does_not_count_common_words_as_source_support():
+    result = critic_check(
+        "Otomatik yanıt kaynak ve güvenlik denetimini geçemedi; kayıt insan incelemesine yönlendirildi.",
+        [{
+            "id": "KB-PRINTER-001",
+            "title": "Yazıcı kağıt yolu",
+            "content": "Yazıcı ayarlarını ve kağıt yolunu kontrol edin.",
+        }],
+        "Yazıcı sorunu.",
+        citation_ids=[],
+    )
+    assert result["source_consistent"] is False
+
+
+def test_critic_rejects_answer_citations_missing_from_citations_list():
+    sources = [
+        {"id": "KB-AG-01", "title": "Kablosuz ağ", "content": "Wi-Fi durumunu kontrol edin."},
+        {"id": "KB-AG-02", "title": "İnternet kesintisi", "content": "Kesinti saatini not edin."},
+    ]
+    result = critic_check(
+        "Wi-Fi durumunu kontrol edin [KB-AG-01] ve kesinti saatini not edin [KB-AG-02].",
+        sources,
+        "Wi-Fi kesiliyor.",
+        citation_ids=["KB-AG-01"],
+    )
+    assert result["citations_valid"] is False
+    assert "geçerli kaynak atfı yok" in result["reasons"]
+    assert "yanıt atıfları ile citations listesi uyuşmuyor" in result["reasons"]
+
+
+def test_agentic_critic_fails_closed_when_independent_review_is_missing():
+    source = {
+        "id": "KB-AG-01",
+        "title": "Ağ bağlantısı",
+        "content": "Bağlantı durumunu ve hata mesajını kontrol edin.",
+    }
+    result = critic_check(
+        "Bağlantı durumunu kontrol edin [KB-AG-01].",
+        [source],
+        "Ağ bağlantısı kesiliyor.",
+        citation_ids=["KB-AG-01"],
+        require_llm_review=True,
+    )
+    assert result["llm_review_valid"] is False
+    assert "bağımsız Critic incelemesi alınamadı" in result["reasons"]
+    assert result["result"] == "İnsan incelemesi gerekli"
+
+
 def test_sensitive_identifiers_are_redacted():
     redacted = redact_sensitive_text(
         "alice@example.com 192.168.1.25 password=Secret123!"
@@ -465,9 +732,11 @@ def test_sensitive_identifiers_are_redacted():
 
 
 def test_tfidf_classifier_uses_expected_dataset_splits():
-    from app.classifier import load_zenodo_examples
+    from app.classifier import TRAINING_TEXTS, load_zenodo_examples
 
-    assert len(main.classifier.training_rows) == 1584
+    assert len(main.classifier.training_rows) == (
+        len(TRAINING_TEXTS) + len(load_zenodo_examples("train"))
+    )
     assert len(load_zenodo_examples("test")) == 657
 
 
@@ -478,3 +747,57 @@ def test_printer_retrieves_only_printer_sources():
     )
     assert sources
     assert all(source["category"] == "Yazdirma" for source in sources)
+
+
+def test_turkish_keyword_features_do_not_match_substrings_or_override_tfidf():
+    classifier = main.classifier
+    for text in (
+        "Yazıcı bağlantı hatası veriyor",
+        "Program çok ağır açılıyor",
+        "Mouse sağ tık çalışmıyor",
+    ):
+        assert classifier._turkish_keyword_scores(text)["Ag"] == 0
+        assert classifier.predict(text, "Orta", "Orta").category != "Ag"
+        assert (
+            classifier.predict(text, "Orta", "Orta").category
+            == classifier.predict_tfidf(text, "Orta", "Orta").category
+        )
+
+
+def test_sensitive_approval_terms_match_normalized_turkish_text():
+    from app.rag import _normalize_for_match
+
+    assert _normalize_for_match("hesap kilidi aç") == "hesap kilidi ac"
+    assert needs_approval("Hesap kilidi açılması gerekiyor", "Orta", 0.9)
+    assert not needs_approval("Mouse sağ tık çalışmıyor", "Orta", 0.9)
+
+
+def test_turkish_corpus_has_balanced_labels_and_document_level_ground_truth():
+    from app.evaluation import load_turkish_examples
+
+    rows = load_turkish_examples()
+    counts = {}
+    for row in rows:
+        counts[row["category"]] = counts.get(row["category"], 0) + 1
+    assert len(rows) == 102
+    assert set(counts.values()) == {17}
+    documents = RagEngine(include_history=False).base_documents
+    assert len(documents) == 42
+    assert {item["category"] for item in documents} == {
+        "Donanim", "Ag", "Yazdirma", "Erisim", "Yazilim", "Diger"
+    }
+
+
+def test_agent_steps_request_missing_details_and_use_only_mock_diagnostics():
+    from app.workflow import _follow_up_question, _mock_read_only_diagnostic
+
+    assert _follow_up_question("Ag", "İnternet yok.") is not None
+    assert _follow_up_question("Ag", "Ofiste Wi-Fi bağlantısı gün içinde kesiliyor.") is None
+    assert _follow_up_question(
+        "Ag",
+        "VPN çalışmıyor; bağlantı hangi noktada kesiliyor ve hata kodu nedir?",
+    ) is not None
+    diagnostic = _mock_read_only_diagnostic("Ag", "VPN bağlantısı kurulamıyor")
+    assert diagnostic["mode"] == "mock"
+    assert diagnostic["read_only"] is True
+    assert "Gerçek altyapı sorgulanmadı" in diagnostic["simulated_result"]
